@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'currency_utils.dart';
 import 'scraped_product_entity.dart';
 
 /// Core service: builds scraping JavaScript and parses product JSON.
@@ -6,20 +7,45 @@ import 'scraped_product_entity.dart';
 /// [parseProductData] to parse the JSON received from the page (e.g. via FlutterChannel).
 class WebScrapingService {
   /// Parse product data from the JSON string sent by the injected script.
+  /// If [currencyConfig] is provided, [ScrapedProductEntity.usdPrice] and
+  /// [ScrapedProductEntity.iqdPrice] (or target price) are set using
+  /// [CurrencyUtils.getCurrencyCode] and [CurrencyUtils.convert].
   /// Throws [FormatException] if title is missing or JSON is invalid.
-  ScrapedProductEntity parseProductData(String productDataJson) {
+  ScrapedProductEntity parseProductData(
+    String productDataJson, {
+    CurrencyConfig? currencyConfig,
+  }) {
     final data = json.decode(productDataJson) as Map<String, dynamic>;
-    if (data['title'] == null || data['title'].toString().trim().isEmpty) {
+    final title = data['title']?.toString().trim() ?? '';
+    if (title.isEmpty) {
       throw const FormatException('Product title is required');
     }
+    final priceStr = data['price']?.toString().trim() ?? '';
+    double? usdPrice;
+    double? targetPrice;
+    if (currencyConfig != null && priceStr.isNotEmpty) {
+      final code = CurrencyUtils.getCurrencyCode(priceStr);
+      final numeric = CurrencyUtils.extractNumericPrice(priceStr);
+      if (code == 'USD') {
+        usdPrice = numeric;
+        targetPrice = currencyConfig.convertToTarget(numeric, 'USD');
+      } else if (code == 'AED') {
+        usdPrice = numeric;
+        targetPrice = currencyConfig.convertToTarget(numeric, 'AED');
+      } else {
+        targetPrice = numeric;
+      }
+    }
     return ScrapedProductEntity(
-      title: data['title']?.toString().trim() ?? '',
+      title: title,
       description: data['description']?.toString().trim() ?? '',
-      price: data['price']?.toString().trim() ?? '',
+      price: priceStr,
       images: _cleanImageUrls(List<String>.from(data['images'] ?? [])),
       options: Map<String, dynamic>.from(data['options'] ?? {}),
       url: data['url']?.toString() ?? '',
       scrapedAt: DateTime.now(),
+      usdPrice: usdPrice,
+      iqdPrice: targetPrice,
     );
   }
 
@@ -51,12 +77,20 @@ const _enhancedScrapingScript = r'''
         var product = {
           title: '', description: '', price: '', images: [], options: {}, url: window.location.href
         };
-        var titleSelectors = ['h1#productTitle', 'h2.a-size-base-plus span', 'h1[data-testid="product-title"]', '.product-title h1', 'h1', '.item-title'];
-        var priceSelectors = ['.a-price .a-offscreen', '.a-price-whole', '[data-testid="price"]', '.price', '.product-price', '.current-price', '[class*="price"]'];
-        var imageSelectors = ['#landingImage', 'img.s-image', '.product-gallery img', '.product-image img', 'img[src*="http"]'];
+        var titleSelectors = ['h1#productTitle', 'h2.a-size-base-plus span', 'h1[data-testid="product-title"]', 'h1[data-pl="product-title"]', '.product-title h1', '.product-name h1', 'h1.title', 'h1', '.item-title', '.listing-title'];
+        var descSelectors = ['[data-testid="product-description"]', '.product-description', '.product-details', '.description', '.product-summary', '.product-info', '.item-description', '.product-overview', '.product-features'];
+        var priceSelectors = ['.a-price .a-offscreen', '.a-price-whole', '[data-testid="price"]', '.price', '.product-price', '.current-price', '.price-current', '[class*="price"]'];
+        var imageSelectors = ['#landingImage', 'img.s-image', '.product-gallery img', '.product-image img', '.main-image img', 'img[src*="http"]'];
         for (var i = 0; i < titleSelectors.length; i++) {
           var el = document.querySelector(titleSelectors[i]);
           if (el && el.textContent && el.textContent.trim()) { product.title = el.textContent.trim(); break; }
+        }
+        for (var i = 0; i < descSelectors.length; i++) {
+          var el = document.querySelector(descSelectors[i]);
+          if (el && el.textContent && el.textContent.trim()) {
+            product.description = el.textContent.trim().substring(0, 500);
+            break;
+          }
         }
         for (var i = 0; i < priceSelectors.length; i++) {
           var el = document.querySelector(priceSelectors[i]);
